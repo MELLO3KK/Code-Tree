@@ -1,241 +1,194 @@
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
-const path = require('path');
-const fs = require('fs');
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const { normalizeConfig, inside, pathKey, outputFiles, previewTree, writeTrees } = require('./tree');
+const { samplePreview } = require('./sample');
 
-// Note: We are removing 'const Store = require('electron-store');' from here.
-
-// Keep this outside so it can be referenced by other functions if needed.
-let store;
-
-// Main function to create the application window
 function createWindow() {
-  const mainWindow = new BrowserWindow({
-    width: 850,
-    height: 650,
+  const win = new BrowserWindow({
+    width: 1200,
+    height: 850,
+    minWidth: 760,
+    minHeight: 540,
+    autoHideMenuBar: true,
+    backgroundColor: '#101215',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
-
-  mainWindow.loadFile(path.join(__dirname, 'index.html'));
-  // For debugging:
-  // mainWindow.webContents.openDevTools();
+  win.webContents.on('did-start-navigation', clearExport);
+  win.loadFile(path.join(__dirname, 'index.html'));
 }
 
-
-// App lifecycle
 app.whenReady().then(async () => {
-  // Dynamically import electron-store
   const { default: Store } = await import('electron-store');
-
-  // Define the schema for your application's settings
-  const schema = {
-    directories: { type: 'array', default: [] },
-    allowed_extensions: { type: 'array', default: [] },
-    blocked_paths: { type: 'array', default: [] },
-    live_monitoring: { type: 'boolean', default: false },
-    output_directory: { type: 'string', default: '' }
-  };
-
-  // Initialize store here
-  store = new Store({ schema });
-
-  // --- ALL IPC HANDLERS THAT USE 'store' MUST BE INITIALIZED HERE --- 
-
-  // IPC handler to get the initial configuration
-  ipcMain.handle('get-store-data', () => {
-    return store.store;
+  const store = new Store({
+    defaults: {
+      directories: [], allowed_extensions: [], blocked_paths: [],
+      live_monitoring: false, output_directory: '', theme: 'dark',
+    },
   });
-
-  // IPC handler to save the configuration
-  ipcMain.on('set-store-data', (event, data) => {
-    store.set(data);
+  ipcMain.handle('get-store-data', () => ({ ...normalizeConfig(store.store), theme: store.get('theme') }));
+  ipcMain.handle('set-store-data', (_, data) => {
+    store.set({ ...normalizeConfig(data), theme: data.theme === 'light' ? 'light' : 'dark' });
   });
-
-  // Now create the window
   createWindow();
-
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!BrowserWindow.getAllWindows().length) createWindow();
   });
 });
-
-let watchers = {}; // To store active file watchers
-let lastConfig = null; // To store the last used configuration
-let lastOutputDir = null; // To store the last used output directory
-let debounceTimer = null; // To prevent rapid-fire regeneration
-
-function executeGeneration(config, outputDir) {
-  try {
-    config.directories.forEach(dir => {
-      const dirName = path.basename(dir);
-      const outputFilePath = path.join(outputDir, `${dirName}_tree.txt`);
-      const fileStream = fs.createWriteStream(outputFilePath, { encoding: 'utf-8' });
-
-      fileStream.write(`${dirName}/\n`);
-      generateTreeRecursive(dir, fileStream, config);
-      fileStream.end();
-    });
-    console.log(`Live update: Regenerated tree files in ${outputDir}`);
-    return { success: true };
-  } catch (error) {
-    console.error('Live update failed:', error);
-    return { success: false, message: error.message };
-  }
-}
 
 app.on('window-all-closed', () => {
-  Object.values(watchers).forEach(watcher => watcher.close());
-  watchers = {};
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
+  clearExport();
+  if (process.platform !== 'darwin') app.quit();
 });
 
-// The core tree-generating logic, modified for new requirements
-function generateTreeRecursive(directory, fileStream, config, prefix = '') {
-  try {
-    const items = fs.readdirSync(directory).sort();
-
-    items.forEach((item, index) => {
-      const itemPath = path.join(directory, item);
-      const isLast = index === items.length - 1;
-      const isDir = fs.statSync(itemPath).isDirectory();
-      
-      const connector = isLast ? '└── ' : '├── ';
-      const displayName = isDir ? `${item}/` : item;
-      fileStream.write(`${prefix}${connector}${displayName}\n`);
-
-      // If the path is blocked, do not process its contents (neither recurse nor read file)
-      const isBlocked = config.blocked_paths.includes(itemPath);
-
-      if (isDir && !isBlocked) {
-        const newPrefix = prefix + (isLast ? '    ' : '│   ');
-        generateTreeRecursive(itemPath, fileStream, config, newPrefix);
-      } else if (!isDir && !isBlocked) {
-        const ext = path.extname(item).toLowerCase();
-        if (config.allowed_extensions.includes(ext)) {
-          try {
-            const content = fs.readFileSync(itemPath, 'utf-8').trim();
-            const contentPrefix = prefix + (isLast ? '    ' : '│   ');
-            content.split(/\r?\n/).forEach(line => {
-              fileStream.write(`${contentPrefix}    ${line}\n`);
-            });
-          } catch (e) {
-            const contentPrefix = prefix + (isLast ? '    ' : '│   ');
-            fileStream.write(`${contentPrefix}    [Error reading file: ${e.message}]\n`);
-          }
-        }
-      }
-    });
-  } catch (e) {
-    fileStream.write(`${prefix}└── [Permission denied]\n`);
-  }
+// A monitoring session belongs to one successful export, never to a loaded preset.
+let lastExport;
+let session;
+let activeWrite;
+function stopWatching() {
+  if (!session) return;
+  clearTimeout(session.timer);
+  session.watchers.forEach(watcher => watcher.close());
+  session = null;
 }
 
-// IPC handler to generate the tree file
-ipcMain.handle('generate-tree', async (event, config) => {
-  const { filePaths } = await dialog.showOpenDialog({
-    properties: ['openDirectory'],
-    title: 'Select Output Directory',
-  });
+function clearExport() {
+  stopWatching();
+  lastExport = null;
+}
 
-  if (!filePaths || filePaths.length === 0) {
-    return { success: false, message: 'No output directory selected.' };
+function startWatching(sender) {
+  stopWatching();
+  if (!lastExport) return false;
+  const config = lastExport;
+  const ignored = new Set(outputFiles(config).map(pathKey));
+  const current = { watchers: [], timer: null };
+  session = current;
+
+  function failed(error) {
+    if (session !== current) return;
+    stopWatching();
+    sender.send('monitor-update', error.message);
   }
 
-  const outputDir = filePaths[0];
-  lastConfig = config;
-  lastOutputDir = outputDir;
+  function schedule() {
+    clearTimeout(current.timer);
+    current.timer = setTimeout(async () => {
+      if (session !== current) return;
+      if (activeWrite) return schedule();
+      activeWrite = writeTrees(config, temp => {
+        ignored.add(pathKey(temp));
+        setTimeout(() => ignored.delete(pathKey(temp)), 10000).unref();
+      });
+      try {
+        await activeWrite;
+        if (session === current) sender.send('monitor-update', null);
+      } catch (error) {
+        failed(error);
+      } finally {
+        activeWrite = null;
+      }
+    }, 550);
+  }
 
   try {
-    executeGeneration(config, outputDir);
-    return { success: true, message: `Generated ${config.directories.length} tree files in:\n${outputDir}`, outputDir: outputDir };
+    for (const dir of config.directories) {
+      const watcher = fs.watch(dir, { recursive: true }, (_, name) => {
+        if (!name || session !== current) return;
+        const file = path.join(dir, name);
+        if (!ignored.has(pathKey(file))) schedule();
+      });
+      watcher.on('error', failed);
+      current.watchers.push(watcher);
+    }
   } catch (error) {
-    return { success: false, message: error.message };
+    stopWatching();
+    throw error;
+  }
+  return true;
+}
+
+ipcMain.handle('start-watching', event => startWatching(event.sender));
+ipcMain.on('stop-watching', stopWatching);
+ipcMain.on('clear-export', clearExport);
+ipcMain.on('reveal-tree', () => {
+  if (lastExport) shell.showItemInFolder(outputFiles(lastExport)[0]);
+});
+ipcMain.handle('preview-tree', (_, input) => {
+  const config = normalizeConfig(input);
+  return config.directories.length ? previewTree(config) : samplePreview(config);
+});
+
+ipcMain.handle('generate-tree', async (event, input) => {
+  const config = normalizeConfig(input);
+  const existing = outputFiles(config).filter(file => fs.existsSync(file));
+  if (existing.length) {
+    const { response } = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
+      type: 'question',
+      message: 'Replace existing tree files?',
+      detail: existing.join('\n'),
+      buttons: ['Replace', 'Cancel'],
+      cancelId: 1,
+      defaultId: 1,
+    });
+    if (response !== 0) return false;
+  }
+  clearExport();
+  if (activeWrite) await activeWrite;
+  activeWrite = writeTrees(config);
+  try {
+    await activeWrite;
+    lastExport = config;
+    return true;
+  } finally {
+    activeWrite = null;
   }
 });
 
-ipcMain.on('start-watching', () => {
-    Object.values(watchers).forEach(watcher => watcher.close());
-    watchers = {};
-
-    if (!lastConfig || !lastOutputDir) return;
-
-    lastConfig.directories.forEach(dir => {
-        try {
-            const watcher = fs.watch(dir, { recursive: true }, (eventType, filename) => {
-                clearTimeout(debounceTimer);
-                debounceTimer = setTimeout(() => {
-                    if (lastConfig && lastOutputDir) {
-                        console.log(`Change detected (${eventType}) in ${filename}. Regenerating tree...`);
-                        executeGeneration(lastConfig, lastOutputDir);
-                    }
-                }, 500);
-            });
-            watchers[dir] = watcher;
-            console.log(`Started watching: ${dir}`);
-        } catch (error) {
-            console.error(`Failed to watch directory ${dir}:`, error);
-        }
-    });
-});
-
-ipcMain.on('stop-watching', () => {
-    Object.values(watchers).forEach(watcher => watcher.close());
-    watchers = {};
-    console.log('Stopped watching all directories.');
-});
-
-// IPC handlers for file/folder dialogs
-ipcMain.handle('dialog:openDirectory', async () => {
-  const { filePaths } = await dialog.showOpenDialog({ properties: ['openDirectory', 'multiSelections'] });
+ipcMain.handle('choose-paths', async (event, type) => {
+  const output = type === 'output';
+  const properties = output ? ['openDirectory', 'createDirectory'] :
+    [type === 'files' ? 'openFile' : 'openDirectory', 'multiSelections'];
+  const { filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+    properties,
+    title: output ? 'Choose output folder' : type === 'files' ? 'Choose files' : 'Choose folders',
+  });
   return filePaths;
 });
 
-ipcMain.handle('dialog:openFiles', async () => {
-    const { filePaths } = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'] });
-    return filePaths;
+ipcMain.handle('validate-paths', async (_, paths, roots) => {
+  const choices = await Promise.all(paths.map(async item => {
+    if (!item) return null;
+    const file = path.resolve(item);
+    if (roots) return roots.some(dir => inside(dir, file)) ? file : null;
+    const stat = await fs.promises.stat(file).catch(() => null);
+    return stat?.isDirectory() ? file : null;
+  }));
+  return choices.filter(Boolean);
 });
 
-// IPC handler for saving/loading config
 ipcMain.handle('config:save', async (event, config) => {
-    const { filePath } = await dialog.showSaveDialog({
-        title: 'Save Configuration',
-        defaultPath: 'config.json',
-        filters: [{ name: 'JSON Files', extensions: ['json'] }]
-    });
-
-    if (filePath) {
-        try {
-            fs.writeFileSync(filePath, JSON.stringify(config, null, 2));
-            return { success: true };
-        } catch (error) {
-            return { success: false, message: error.message };
-        }
-    }
-    return { success: false };
+  const { filePath } = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
+    title: 'Save configuration',
+    defaultPath: 'config.json',
+    filters: [{ name: 'JSON files', extensions: ['json'] }],
+  });
+  if (!filePath) return false;
+  await fs.promises.writeFile(filePath, JSON.stringify(normalizeConfig(config), null, 2));
+  return true;
 });
 
-ipcMain.handle('config:load', async () => {
-    const { filePaths } = await dialog.showOpenDialog({
-        title: 'Load Configuration',
-        filters: [{ name: 'JSON Files', extensions: ['json'] }],
-        properties: ['openFile']
-    });
-
-    if (filePaths && filePaths.length > 0) {
-        try {
-            const content = fs.readFileSync(filePaths[0], 'utf-8');
-            return { success: true, config: JSON.parse(content) };
-        } catch (error) {
-            return { success: false, message: error.message };
-        }
-    }
-    return { success: false };
+ipcMain.handle('config:load', async event => {
+  const { filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+    title: 'Load configuration',
+    filters: [{ name: 'JSON files', extensions: ['json'] }],
+    properties: ['openFile'],
+  });
+  if (!filePaths.length) return null;
+  const data = await fs.promises.readFile(filePaths[0], 'utf8');
+  return normalizeConfig(JSON.parse(data));
 });
-
-
-// (Other IPC handlers and functions remain unchanged)

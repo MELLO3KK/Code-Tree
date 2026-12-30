@@ -1,264 +1,463 @@
-document.addEventListener('DOMContentLoaded', () => {
-    // --- Element selection ---
-    const dirList = document.getElementById('directories-list');
-    const addDirBtn = document.getElementById('add-dir-btn');
-    const removeDirBtn = document.getElementById('remove-dir-btn');
-    
-    const extEntry = document.getElementById('ext-entry');
-    const addExtBtn = document.getElementById('add-ext-btn');
-    const removeExtBtn = document.getElementById('remove-ext-btn');
-    const extensionsList = document.getElementById('extensions-list');
+const api = window.electronAPI;
+const $ = selector => document.querySelector(selector);
+const entry = $('#ext-entry');
+const monitor = $('#live-monitor-toggle');
+const generate = $('#generate-btn');
+const preview = createPreview($, icon, label);
+const toast = $('#toast');
+const settings = {
+  directories: [], blocked_paths: [], allowed_extensions: [],
+  live_monitoring: false, output_directory: '',
+  format: 'txt', max_depth: 0, folders_only: false, hide_hidden: false, skip_dependencies: false,
+};
+let theme = 'dark';
+let monitoring = false;
+let previewVersion = 0;
+let dismissTimer;
 
-    const blockedPathsList = document.getElementById('blocked-paths-list');
-    
-    const generateBtn = document.getElementById('generate-btn');
-    const saveConfigBtn = document.getElementById('save-config-btn');
-    const loadConfigBtn = document.getElementById('load-config-btn');
-    const liveMonitorToggle = document.getElementById('live-monitor-toggle');
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  use.setAttribute('href', '#' + name);
+  svg.append(use);
+  return svg;
+}
 
-    let currentOutputDir = null;
+function label(button, text, symbol) {
+  button.title = text;
+  button.setAttribute('aria-label', text);
+  button.querySelector('use').setAttribute('href', '#' + symbol);
+}
 
-    // --- Utility Functions for Lists ---
-    const addPathsToList = (listElement, paths) => {
-        const existingPaths = Array.from(listElement.children).map(li => li.textContent);
-        paths.forEach(p => {
-            if (p && !existingPaths.includes(p)) { // Ensure path is not empty
-                const li = document.createElement('li');
-                li.textContent = p;
-                listElement.appendChild(li);
-            }
-        });
-    };
-    
-    const setupListInteraction = (listElement) => {
-        listElement.addEventListener('click', (e) => {
-            if (e.target.tagName === 'LI') {
-                e.target.classList.toggle('selected');
-            }
-        });
-    };
+function notify(message, error = false, reveal = false) {
+  clearTimeout(dismissTimer);
+  toast.classList.toggle('error', error);
+  toast.querySelector('use').setAttribute('href', error ? '#block' : '#check');
+  toast.querySelector('span').textContent = message;
+  $('#reveal-btn').hidden = !reveal;
+  toast.hidden = false;
+  dismissTimer = setTimeout(() => { toast.hidden = true; }, error || reveal ? 8000 : 3800);
+}
+$('#toast .icon').onclick = () => { toast.hidden = true; };
+$('#reveal-btn').onclick = () => {
+  api.revealTree();
+  toast.hidden = true;
+};
 
-    const deleteSelectedFromList = (listElement) => {
-        const selected = listElement.querySelectorAll('li.selected');
-        selected.forEach(li => li.remove());
-    };
-    
-    // --- Event Listeners ---
+function describe(error) {
+  return error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+}
+function report(error) {
+  notify(describe(error), true);
+}
 
-    // Main directory list
-    addDirBtn.addEventListener('click', async () => {
-        const paths = await window.electronAPI.openDirectoryDialog();
-        if (paths) {
-            addPathsToList(dirList, paths);
-            saveCurrentState();
-        }
-    });
-    removeDirBtn.addEventListener('click', () => {
-        deleteSelectedFromList(dirList);
-        saveCurrentState();
-    });
-    setupListInteraction(dirList);
+function persist() {
+  api.setStoreData({ ...settings, theme }).catch(report);
+}
 
-    // Allowed extensions list
-    addExtBtn.addEventListener('click', () => {
-        const ext = extEntry.value.trim();
-        if (ext) {
-            addPathsToList(extensionsList, [ext]);
-            extEntry.value = ''; // Clear input after adding
-            saveCurrentState();
-        }
-    });
-    extEntry.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-            e.preventDefault(); // Prevents default 'Enter' behavior
-            addExtBtn.click(); // Triggers the existing add button's logic
-        }
-    });
-    removeExtBtn.addEventListener('click', () => {
-        deleteSelectedFromList(extensionsList);
-        saveCurrentState();
-    });
-    setupListInteraction(extensionsList);
+function showTheme() {
+  const light = theme === 'light';
+  document.documentElement.classList.toggle('light', light);
+  label($('#theme-btn'), light ? 'Switch to dark theme' : 'Switch to light theme', light ? 'moon' : 'sun');
+}
+$('#theme-btn').onclick = () => {
+  theme = theme === 'dark' ? 'light' : 'dark';
+  showTheme();
+  persist();
+};
 
-    // Blocked paths list
-    // --- START: Replacement Code ---
-    const addValidatedBlockedPaths = (paths) => {
-        const scanDirs = Array.from(dirList.children).map(li => li.textContent);
-        if (scanDirs.length === 0) {
-            alert("Error: Please select one or more 'Directories to Scan' before adding blocked paths.");
-            return;
-        }
+function showMonitor() {
+  monitor.checked = settings.live_monitoring;
+  $('#monitor-info').textContent = monitoring ? 'Watching for changes to update saved trees.' :
+    monitor.checked ? 'Monitoring starts after you generate a tree.' : 'Update saved trees when files change.';
+}
 
-        const validatedPaths = paths.filter(p => 
-            scanDirs.some(scanDir => p.startsWith(scanDir) && p !== scanDir)
-        );
-
-        const rejectedCount = paths.length - validatedPaths.length;
-        if (rejectedCount > 0) {
-            alert(`${rejectedCount} path(s) were not added because they are not inside a selected scan directory.`);
-        }
-        if (validatedPaths.length > 0) {
-            addPathsToList(blockedPathsList, validatedPaths);
-            saveCurrentState();
-        }
-    };
-
-    document.querySelectorAll('.add-btn').forEach(addBtn => {
-        addBtn.addEventListener('click', async () => {
-            const type = addBtn.dataset.type;
-            const paths = type === 'folder'
-                ? await window.electronAPI.openDirectoryDialog()
-                : await window.electronAPI.openFilesDialog();
-            
-            if (paths) {
-                addValidatedBlockedPaths(paths);
-            }
-        });
-    });
-    document.querySelector('#blocked-paths-list + .button-column .delete-btn').addEventListener('click', () => {
-        deleteSelectedFromList(blockedPathsList);
-        saveCurrentState();
-    });
-    setupListInteraction(blockedPathsList);
-
-    // --- Drag and Drop ---
-    const setupDropArea = (area, targetList) => {
-        area.addEventListener('dragover', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            area.classList.add('drop-hover');
-        });
-
-        area.addEventListener('dragleave', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            area.classList.remove('drop-hover');
-        });
-        
-        area.addEventListener('drop', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            area.classList.remove('drop-hover');
-            
-            const files = Array.from(e.dataTransfer.files).map(f => f.path);
-
-            if (targetList.id === 'blocked-paths-list') {
-                addValidatedBlockedPaths(files);
-            } else {
-                addPathsToList(targetList, files);
-            }
-        });
-    };
-    
-    setupDropArea(document.getElementById('dirs-drop-area'), dirList);
-    setupDropArea(document.querySelector('.config-drop-area'), blockedPathsList);
-
-    // --- Main Actions ---
-    const getConfigFromUI = () => {
-        const getPathsFromList = (listId) => Array.from(document.getElementById(listId).children).map(li => li.textContent);
-        return {
-            directories: getPathsFromList('directories-list'),
-            allowed_extensions: getPathsFromList('extensions-list').map(ext => ext.toLowerCase()),
-            blocked_paths: getPathsFromList('blocked-paths-list'),
-        };
-    };
-
-    generateBtn.addEventListener('click', async () => {
-        const config = getConfigFromUI();
-        if (config.directories.length === 0) {
-            alert('Error: Please select at least one directory to scan.');
-            return;
-        }
-        const result = await window.electronAPI.generateTree(config);
-        if (result.success) {
-            currentOutputDir = result.outputDir;
-            if (liveMonitorToggle.checked) {
-                window.electronAPI.startWatching();
-            }
-            saveCurrentState();
-        } else {
-            currentOutputDir = null;
-        }
-        alert(result.message);
-    });
-
-    saveConfigBtn.addEventListener('click', async () => {
-        const config = getConfigFromUI();
-        await window.electronAPI.saveConfig(config);
-    });
-
-    loadConfigBtn.addEventListener('click', async () => {
-        const result = await window.electronAPI.loadConfig();
-        if (result.success) {
-            const config = result.config;
-            // Clear all lists
-            document.querySelectorAll('.path-list').forEach(list => list.innerHTML = '');
-            // Populate UI from config
-            addPathsToList(dirList, config.directories || []);
-            addPathsToList(extensionsList, config.allowed_extensions || []);
-            addPathsToList(blockedPathsList, config.blocked_paths || []);
-        } else if (result.message) {
-            alert(`Error loading config: ${result.message}`);
-        }
-    });
-
-    // Load and apply persistent settings
-    async function loadAndApplySettings() {
-        const storedData = await window.electronAPI.getStoreData();
-        if (storedData) {
-            // Restore directories to scan
-            if (storedData.directories) {
-                addPathsToList(dirList, storedData.directories);
-            }
-            // Restore allowed extensions
-            if (storedData.allowed_extensions) {
-                addPathsToList(extensionsList, storedData.allowed_extensions);
-            }
-            // Restore blocked paths
-            if (storedData.blocked_paths) {
-                addPathsToList(blockedPathsList, storedData.blocked_paths);
-            }
-            // Restore live monitoring toggle
-            if (typeof storedData.live_monitoring === 'boolean') {
-                liveMonitorToggle.checked = storedData.live_monitoring;
-            }
-            // Restore output directory
-            if (storedData.output_directory) {
-                currentOutputDir = storedData.output_directory;
-            }
-        }
+async function syncMonitor() {
+  if (!settings.live_monitoring) {
+    monitoring = false;
+    api.stopWatching();
+  } else {
+    try {
+      monitoring = await api.startWatching();
+    } catch (error) {
+      monitorFailed(describe(error));
     }
-
-    // Call the function to load settings on startup
-    loadAndApplySettings();
-
-    // Function to get the current UI configuration and save it
-    function saveCurrentState() {
-        const currentState = {
-            directories: Array.from(dirList.children).map(li => li.textContent),
-            allowed_extensions: Array.from(extensionsList.children).map(li => li.textContent),
-            blocked_paths: Array.from(blockedPathsList.children).map(li => li.textContent),
-            live_monitoring: liveMonitorToggle.checked,
-            // Ensure output_directory is always a string
-            output_directory: currentOutputDir || ''
-        };
-        window.electronAPI.setStoreData(currentState);
-    }
-
-    liveMonitorToggle.addEventListener('change', () => {
-        if (liveMonitorToggle.checked) {
-            if (!currentOutputDir) {
-                alert('Please generate the tree once to set an output directory before enabling live monitoring.');
-                liveMonitorToggle.checked = false;
-                return;
-            }
-            window.electronAPI.startWatching();
-            saveCurrentState();
-            alert('Live monitoring enabled. The output file will now update automatically.');
-        } else {
-            window.electronAPI.stopWatching();
-            saveCurrentState();
-            alert('Live monitoring disabled.');
-        }
-    });
+  }
+  showMonitor();
+}
+function monitorFailed(message) {
+  settings.live_monitoring = false;
+  monitoring = false;
+  persist();
+  showMonitor();
+  notify('Monitoring stopped. ' + message, true);
+}
+monitor.onchange = () => {
+  settings.live_monitoring = monitor.checked;
+  persist();
+  syncMonitor();
+};
+api.onMonitorUpdate(error => {
+  if (error) monitorFailed(error);
+  else updatePreview(true);
 });
+
+function count(number, noun) {
+  return number + ' ' + noun + (number === 1 ? '' : 's');
+}
+
+function previewStatus(folders = 0, files = 0, partial = false) {
+  $('#folders').textContent = count(folders, 'folder');
+  $('#files').textContent = count(files, 'file');
+  $('#partial').hidden = !partial;
+  $('#copy-btn').title = partial ? 'Copy preview excerpt only' : 'Copy preview including folded text';
+}
+
+function showMessage(title, text) {
+  preview.draw([]);
+  $('#empty').hidden = false;
+  $('#empty h3').textContent = title;
+  $('#empty p').textContent = text;
+  previewStatus();
+}
+
+async function updatePreview(keepPosition = false) {
+  const version = ++previewVersion;
+  $('#copy-btn').disabled = true;
+  $('#refresh-btn').hidden = !settings.directories.length;
+  $('#sample').hidden = !!settings.directories.length;
+  const loading = setTimeout(() => {
+    if (version === previewVersion && !keepPosition) showMessage('Building preview…', 'Reading your source folders.');
+  }, 250);
+  try {
+    const { rows, partial } = await api.previewTree(settings);
+    if (version !== previewVersion) return;
+    const folders = rows.filter(row => row.kind === 'folder').length;
+    const files = rows.filter(row => row.kind === 'file').length;
+    $('#empty').hidden = true;
+    preview.draw(rows, keepPosition);
+    previewStatus(folders, files, partial);
+    $('#copy-btn').disabled = false;
+  } catch (error) {
+    if (version === previewVersion) showMessage('Preview unavailable', describe(error));
+  } finally {
+    clearTimeout(loading);
+  }
+}
+
+$('#refresh-btn').onclick = () => updatePreview(true);
+$('#copy-btn').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(preview.text());
+    notify($('#partial').hidden ? 'Preview copied to clipboard.' : 'Copied the partial preview. Generate to save the full tree.');
+  } catch (error) {
+    report(error);
+  }
+};
+function expand(value) {
+  closeFilters();
+  document.body.classList.toggle('expanded', value);
+  label($('#expand-btn'), value ? 'Restore layout (Esc)' : 'Expand preview', value ? 'shrink' : 'expand');
+}
+$('#expand-btn').onclick = () => expand(!document.body.classList.contains('expanded'));
+
+function changed() {
+  toast.hidden = true;
+  api.clearExport();
+  monitoring = false;
+  persist();
+  renderSettings();
+  updatePreview();
+}
+
+const filters = $('#filters');
+const filterButton = $('#filters-btn');
+const flags = ['folders_only', 'hide_hidden', 'skip_dependencies'];
+const depth = $('#depth');
+for (let level = 1; level <= 99; level++) depth.add(new Option(count(level, 'level'), level));
+depth.onchange = () => {
+  settings.max_depth = Number(depth.value);
+  changed();
+};
+for (const key of flags) {
+  $('#' + key).onchange = event => {
+    settings[key] = event.target.checked;
+    changed();
+  };
+}
+function closeFilters() {
+  filters.hidden = true;
+  filterButton.setAttribute('aria-expanded', 'false');
+}
+filterButton.onclick = () => {
+  if (!filters.hidden) return closeFilters();
+  filters.hidden = false;
+  filterButton.setAttribute('aria-expanded', 'true');
+  depth.focus();
+};
+for (const event of ['pointerdown', 'focusin']) {
+  document.addEventListener(event, e => {
+    if (!filters.contains(e.target) && !filterButton.contains(e.target)) closeFilters();
+  });
+}
+$('#reset-filters').onclick = () => {
+  settings.max_depth = 0;
+  for (const key of flags) settings[key] = false;
+  changed();
+};
+const formats = document.querySelectorAll('[data-format]');
+for (const button of formats) {
+  button.onclick = () => {
+    if (settings.format === button.dataset.format) return;
+    settings.format = button.dataset.format;
+    changed();
+  };
+}
+
+function removalButton(value, remove) {
+  const button = document.createElement('button');
+  button.className = 'icon';
+  button.append(icon('x'));
+  label(button, 'Remove ' + value, 'x');
+  button.onclick = remove;
+  return button;
+}
+
+function renderPaths(list, key) {
+  const source = key === 'directories';
+  list.replaceChildren();
+  for (const file of settings[key]) {
+    const item = document.createElement('li');
+    const text = document.createElement('span');
+    text.textContent = file;
+    text.title = file;
+    const remove = removalButton(file, async () => {
+      settings[key] = settings[key].filter(p => p !== file);
+      if (source) {
+        settings.blocked_paths = await api.validatePaths(settings.blocked_paths, settings.directories);
+      }
+      changed();
+    });
+    item.append(icon(source ? 'folder' : 'block'), text, remove);
+    list.append(item);
+  }
+}
+
+async function addPaths(block, type, dropped) {
+  if (block && !settings.directories.length) {
+    $('#add-dir-btn').focus();
+    notify('Add a source folder before blocking paths.', true);
+    return;
+  }
+  const paths = dropped || await api.choosePaths(type);
+  if (!paths.length) return;
+  const valid = await api.validatePaths(paths, block ? settings.directories : null);
+  const list = block ? settings.blocked_paths : settings.directories;
+  const key = value => api.isWindows ? value.toLowerCase() : value;
+  const previous = list.length;
+  for (const file of valid) {
+    if (!list.some(p => key(p) === key(file))) list.push(file);
+  }
+  if (list.length !== previous) changed();
+  if (valid.length !== paths.length) {
+    notify(block ? 'Skipped paths outside the source folders or equal to a source folder.' :
+      'Only accessible folders can be added as sources.', true);
+  } else if (list.length === previous) notify('Already in the list.');
+}
+
+$('#add-dir-btn').onclick = () => addPaths(false, 'folders').catch(report);
+$('#block-folders').onclick = () => addPaths(true, 'folders').catch(report);
+$('#block-files').onclick = () => addPaths(true, 'files').catch(report);
+
+for (const area of [$('#sources'), $('#blocked')]) {
+  area.ondragover = event => {
+    event.preventDefault();
+    area.classList.add('dragging');
+  };
+  area.ondragleave = event => {
+    if (!area.contains(event.relatedTarget)) area.classList.remove('dragging');
+  };
+  area.ondrop = event => {
+    event.preventDefault();
+    area.classList.remove('dragging');
+    const paths = Array.from(event.dataTransfer.files, file => api.droppedPath(file));
+    addPaths(area.id === 'blocked', null, paths).catch(report);
+  };
+}
+window.ondragover = window.ondrop = event => event.preventDefault();
+
+function addExtensions(value) {
+  const extensions = value.trim().split(/[\s,;]+/).filter(Boolean)
+    .map(ext => '.' + ext.toLowerCase().replace(/^\./, ''));
+  if (!extensions.length || extensions.some(ext => !/^\.[\p{L}\d_+#-]+$/u.test(ext))) {
+    entry.focus();
+    notify('Enter extensions like .js, .py or .txt.', true);
+    return false;
+  }
+  const updated = [...new Set([...settings.allowed_extensions, ...extensions])];
+  if (updated.length === settings.allowed_extensions.length) {
+    notify('Already in the list.');
+    return true;
+  }
+  settings.allowed_extensions = updated;
+  changed();
+  return true;
+}
+
+$('#ext-form').onsubmit = event => {
+  event.preventDefault();
+  if (addExtensions(entry.value)) entry.value = '';
+  entry.focus();
+};
+
+function renderExtensions() {
+  const list = $('#extensions-list');
+  list.replaceChildren();
+  for (const ext of settings.allowed_extensions) {
+    const item = document.createElement('li');
+    const button = removalButton(ext, () => {
+      settings.allowed_extensions = settings.allowed_extensions.filter(current => current !== ext);
+      changed();
+    });
+    button.className = '';
+    button.prepend(ext);
+    item.append(button);
+    list.append(item);
+  }
+  const suggestions = $('#suggestions');
+  suggestions.replaceChildren();
+  for (const ext of ['.js', '.ts', '.py', '.json', '.md']) {
+    if (settings.allowed_extensions.includes(ext)) continue;
+    const button = document.createElement('button');
+    button.append(icon('plus'), ext);
+    label(button, 'Include ' + ext + ' file contents', 'plus');
+    button.onclick = () => addExtensions(ext);
+    suggestions.append(button);
+  }
+}
+
+function renderSettings() {
+  depth.value = settings.max_depth;
+  for (const key of flags) $('#' + key).checked = settings[key];
+  const active = flags.filter(key => settings[key]).length + Number(settings.max_depth > 0);
+  $('#filter-count').textContent = active;
+  $('#filter-count').hidden = !active;
+  $('#reset-filters').disabled = !active;
+  for (const button of formats) button.setAttribute('aria-pressed', button.dataset.format === settings.format);
+  renderPaths($('#directories-list'), 'directories');
+  renderPaths($('#blocked-paths-list'), 'blocked_paths');
+  $('#source-count').textContent = settings.directories.length;
+  renderExtensions();
+  showMonitor();
+  $('#destination').textContent = settings.output_directory || 'Choose when generating';
+  $('#output-btn').title = settings.output_directory || 'Choose output folder';
+  $('#clear-output').hidden = !settings.output_directory;
+}
+
+async function chooseOutput() {
+  const [path] = await api.choosePaths('output');
+  if (!path) return false;
+  if (path !== settings.output_directory) {
+    settings.output_directory = path;
+    changed();
+  }
+  return true;
+}
+$('#output-btn').onclick = () => chooseOutput().catch(report);
+$('#clear-output').onclick = () => {
+  settings.output_directory = '';
+  changed();
+};
+
+function commitInput() {
+  if (!entry.value.trim()) return true;
+  if (!addExtensions(entry.value)) return false;
+  entry.value = '';
+  return true;
+}
+$('#save-config-btn').onclick = async () => {
+  try {
+    if (commitInput() && await api.saveConfig(settings)) notify('Configuration saved.');
+  } catch (error) { report(error); }
+};
+$('#load-config-btn').onclick = async () => {
+  try {
+    const config = await api.loadConfig();
+    if (config) {
+      entry.value = '';
+      Object.assign(settings, config);
+      changed();
+      notify('Configuration loaded.');
+    }
+  } catch (error) { report(error); }
+};
+
+generate.onclick = async () => {
+  if (!settings.directories.length) {
+    expand(false);
+    $('#add-dir-btn').focus();
+    notify('Add a source folder to generate a tree.', true);
+    return;
+  }
+  if (!commitInput()) return;
+  try {
+    if (!settings.output_directory && !await chooseOutput()) return;
+    generate.disabled = true;
+    closeFilters();
+    filterButton.disabled = $('.formats').inert = true;
+    $('aside').inert = $('nav').inert = $('.destination').inert = true;
+    $('#generate-btn span').textContent = 'Generating…';
+    if (await api.generateTree(settings)) {
+      notify('Saved ' + count(settings.directories.length, 'tree') + '.', false, true);
+      await syncMonitor();
+      updatePreview(true);
+    }
+  } catch (error) {
+    api.clearExport();
+    monitoring = false;
+    showMonitor();
+    report(error);
+  } finally {
+    generate.disabled = false;
+    filterButton.disabled = $('.formats').inert = false;
+    $('aside').inert = $('nav').inert = $('.destination').inert = false;
+    $('#generate-btn span').textContent = 'Generate tree';
+  }
+};
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    if (!filters.hidden) {
+      closeFilters();
+      filterButton.focus();
+      return;
+    }
+    if (!$('#find-bar').hidden) return preview.closeFind();
+    expand(false);
+    toast.hidden = true;
+  }
+  if (!(event.ctrlKey || event.metaKey) || event.repeat || generate.disabled) return;
+  if (event.key.toLowerCase() === 'f') {
+    event.preventDefault();
+    preview.openFind();
+    return;
+  }
+  const target = { s: '#save-config-btn', o: '#load-config-btn', enter: '#generate-btn' }[event.key.toLowerCase()];
+  if (target) {
+    event.preventDefault();
+    $(target).click();
+  }
+});
+
+async function initialize() {
+  try {
+    const data = await api.getStoreData();
+    theme = data.theme;
+    delete data.theme;
+    Object.assign(settings, data);
+  } catch (error) { report(error); }
+  showTheme();
+  renderSettings();
+  updatePreview();
+}
+initialize();

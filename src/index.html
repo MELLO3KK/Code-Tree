@@ -1,61 +1,167 @@
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <title>Directory Tree Generator</title>
-    <meta http-equiv="Content-Security-Policy" content="script-src 'self';">
-    <link rel="stylesheet" href="style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>Code Tree</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="preview.js"></script>
+  <script defer src="renderer.js"></script>
 </head>
 <body>
-    <div class="container">
-        <div class="section">
-            <label>Directories to Scan:</label>
-            <div class="list-container" id="dirs-drop-area">
-                <ul id="directories-list" class="path-list"></ul>
-                <div class="button-column">
-                    <button id="add-dir-btn">Add Folders</button>
-                    <button id="remove-dir-btn">Remove Selected</button>
-                </div>
-            </div>
-        </div>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 18V6a2 2 0 0 1 2-2h5l2 2.5h7A2 2 0 0 1 21 8.5V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="open" viewBox="0 0 24 24"><path d="M3 18V6a2 2 0 0 1 2-2h5l2 2.5h6a2 2 0 0 1 2 2M3 18l2.5-6.5A2 2 0 0 1 7.4 10H21a1 1 0 0 1 1 1.3l-2.5 7.4a2 2 0 0 1-2 1.3H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="folder-plus" viewBox="0 0 24 24"><use href="#folder"/><path d="M9 13h6m-3-3v6"/></symbol>
+    <symbol id="file" viewBox="0 0 24 24"><path d="M6 2.5h8l5.5 5.6V20a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 20V4A1.5 1.5 0 0 1 6 2.5ZM14 3v5.5h5"/></symbol>
+    <symbol id="file-plus" viewBox="0 0 24 24"><use href="#file"/><path d="M9 14h6m-3-3v6"/></symbol>
+    <symbol id="save" viewBox="0 0 24 24"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm2 18v-8h10v8M8 3v5h7V3"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20.8 14.2A9.1 9.1 0 0 1 9.8 3.1a9.1 9.1 0 1 0 11 11.1Z"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m6 7-5 5 5 5m12-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14"/></symbol>
+    <symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="tree" viewBox="0 0 24 24"><rect x="2" y="3" width="7" height="6" rx="1.5"/><rect x="14" y="3" width="8" height="6" rx="1.5"/><rect x="14" y="15" width="8" height="6" rx="1.5"/><path d="M9 6h5M5.5 9v7a2 2 0 0 0 2 2H14"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M15 5V4a2 2 0 0 0-2-2H5a3 3 0 0 0-3 3v8a2 2 0 0 0 2 2h1"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+    <symbol id="shrink" viewBox="0 0 24 24"><path d="M9 3v6H3m18 0h-6V3m0 18v-6h6M3 15h6v6"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M21 10a9 9 0 1 0-2 8M21 4v6h-6"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4.5a1 1 0 0 1 1.5-.9l13 7.5a1 1 0 0 1 0 1.8l-13 7.5a1 1 0 0 1-1.5-.9Z" fill="currentColor"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.2"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="fold" viewBox="0 0 24 24"><path d="m7 3 5 5 5-5M4 12h16M7 21l5-5 5 5"/></symbol>
+    <symbol id="unfold" viewBox="0 0 24 24"><path d="m7 8 5-5 5 5M4 12h16M7 16l5 5 5-5"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h3m4 0h11M3 17h11m4 0h3"/><circle cx="8" cy="7" r="2.2"/><circle cx="16" cy="17" r="2.2"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></symbol>
+    <symbol id="react" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="11" ry="4.5"/><ellipse cx="12" cy="12" rx="11" ry="4.5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="11" ry="4.5" transform="rotate(-60 12 12)"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/></symbol>
+    <symbol id="braces" viewBox="0 0 24 24"><path d="M9 3Q6 3 6 6v3q0 3-3 3 3 0 3 3v3q0 3 3 3M15 3q3 0 3 3v3q0 3 3 3-3 0-3 3v3q0 3-3 3"/></symbol>
+    <symbol id="hash" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 8h18M2 16h18"/></symbol>
+    <symbol id="picture" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m5 20 10-9 6 6"/></symbol>
+    <symbol id="git" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1" transform="rotate(45 12 12)"/><path d="m9 5 7 7m-4-4v9"/><circle cx="12" cy="16" r="1"/><circle cx="16" cy="12" r="1"/></symbol>
+    <symbol id="md" viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="2"/><path d="M5 15V9l3 3 3-3v6m6-6v6m-2-2 2 2 2-2"/></symbol>
+  </svg>
 
-        <div class="section">
-            <label>Allowed Extensions:</label>
-            <div class="list-container">
-                <ul id="extensions-list" class="path-list"></ul>
-                <div class="button-column">
-                    <button id="remove-ext-btn">Remove Selected</button>
-                </div>
-            </div>
-            <div class="entry-row">
-                <input type="text" id="ext-entry" placeholder="e.g., .js or .txt">
-                <button id="add-ext-btn">Add Extension</button>
-            </div>
-        </div>
+  <header>
+    <h1>
+      <svg viewBox="0 0 36 36" class="logo" aria-hidden="true">
+        <rect width="36" height="36" rx="10" fill="currentColor"/>
+        <path d="M10 10v12q0 4 4 4h11M10 11l6 5h9" fill="none" stroke="#102524" stroke-width="2.6"/>
+        <rect x="6" y="6" width="8" height="8" rx="2"/>
+        <rect x="21" y="12" width="8" height="8" rx="2"/>
+        <rect x="21" y="22" width="8" height="8" rx="2"/>
+      </svg>
+      Code Tree
+    </h1>
+    <nav aria-label="Configuration">
+      <button id="load-config-btn" title="Load a JSON configuration (Ctrl+O)"><svg><use href="#open"/></svg>Load config</button>
+      <button id="save-config-btn" title="Save a JSON configuration (Ctrl+S)"><svg><use href="#save"/></svg>Save config</button>
+      <span class="divider"></span>
+      <button id="theme-btn" class="icon" aria-label="Switch to light theme" title="Switch to light theme"><svg><use href="#sun"/></svg></button>
+    </nav>
+  </header>
 
-        <div class="section">
-            <label>Block Paths and Files (shows name only):</label>
-            <p>Blocks folder contents and file contents for the paths listed below.</p>
-            <div class="list-container config-drop-area" data-list-id="blocked-paths-list">
-                <ul id="blocked-paths-list" class="path-list"></ul>
-                <div class="button-column">
-                    <button class="add-btn" data-type="folder">Add Folders</button>
-                    <button class="add-btn" data-type="file">Add Files</button>
-                    <button class="delete-btn">Delete Selected</button>
-                </div>
-            </div>
+  <main>
+    <aside aria-label="Tree settings">
+      <section id="sources">
+        <h2><svg><use href="#folder"/></svg>Source folders<span id="source-count" class="count">0</span></h2>
+        <ul id="directories-list" class="paths" aria-label="Source folders"></ul>
+        <button id="add-dir-btn" class="drop-zone">
+          <img src="folder.svg" alt="">
+          <span>Drop folders here or <strong>browse</strong></span>
+        </button>
+      </section>
+      <section>
+        <h2><svg><use href="#code"/></svg><label for="ext-entry">File extensions</label></h2>
+        <p>Include file contents for these extensions.</p>
+        <ul id="extensions-list" aria-label="Included extensions"></ul>
+        <form id="ext-form">
+          <input id="ext-entry" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. .js, .py, .txt" aria-label="File extensions">
+          <button id="add-ext-btn" aria-label="Add extensions" title="Add extensions (Enter)" class="icon"><svg><use href="#plus"/></svg></button>
+        </form>
+        <div id="suggestions" aria-label="Quick add extensions"></div>
+      </section>
+      <section id="blocked">
+        <h2><svg><use href="#block"/></svg>Blocked paths</h2>
+        <p>Show names only and skip their contents.</p>
+        <ul class="paths" id="blocked-paths-list" aria-label="Blocked paths"></ul>
+        <div class="button-row">
+          <button id="block-folders"><svg><use href="#folder-plus"/></svg>Add folder</button>
+          <button id="block-files"><svg><use href="#file-plus"/></svg>Add file</button>
         </div>
+      </section>
+      <section>
+        <h2><svg><use href="#pulse"/></svg><label for="live-monitor-toggle">Live monitoring</label>
+          <input type="checkbox" role="switch" id="live-monitor-toggle">
+        </h2>
+        <p id="monitor-info">Update saved trees when files change.</p>
+      </section>
+    </aside>
 
-        <div class="footer">
-            <div class="live-toggle-container">
-                <label for="live-monitor-toggle" title="Automatically regenerate the tree when source files change.">Live Monitoring</label>
-                <input type="checkbox" id="live-monitor-toggle">
-            </div>
-            <button id="save-config-btn">Save Config</button>
-            <button id="load-config-btn">Load Config</button>
-            <button id="generate-btn">Generate Tree</button>
+    <section id="preview" aria-label="Tree preview">
+      <div class="preview-bar">
+        <h2><svg><use href="#tree"/></svg>Tree preview</h2>
+        <span id="sample" title="Add a source folder to replace this example" hidden>Sample</span>
+        <button id="find-btn" class="icon" aria-label="Find in preview" title="Find in preview (Ctrl+F)"><svg><use href="#search"/></svg></button>
+        <button id="fold-btn" class="icon" aria-label="Collapse folders" title="Collapse folders"><svg><use href="#fold"/></svg></button>
+        <button id="refresh-btn" class="icon" aria-label="Refresh preview" title="Refresh preview" hidden><svg><use href="#refresh"/></svg></button>
+        <button id="copy-btn" disabled><svg><use href="#copy"/></svg>Copy</button>
+        <span class="divider"></span>
+        <button id="expand-btn" class="icon" title="Expand preview" aria-label="Expand preview"><svg><use href="#expand"/></svg></button>
+      </div>
+      <div class="canvas">
+        <div id="find-bar" role="search" hidden>
+          <svg><use href="#search"/></svg>
+          <input id="query" type="text" placeholder="Find in preview" aria-label="Find in preview" autocomplete="off" spellcheck="false">
+          <span id="results" role="status"></span>
+          <button id="previous" class="icon" aria-label="Previous match" title="Previous match (Shift+Enter)"><svg><use href="#up"/></svg></button>
+          <button id="next" class="icon" aria-label="Next match" title="Next match (Enter)"><svg><use href="#down"/></svg></button>
+          <button id="close-find" class="icon" aria-label="Close search" title="Close search (Esc)"><svg><use href="#x"/></svg></button>
         </div>
+        <div id="empty" hidden>
+          <img src="preview.svg" alt="">
+          <h3>Your tree will appear here</h3>
+          <p>Add a source folder to preview its structure.</p>
+        </div>
+        <div id="tree-text" tabindex="0" role="region" aria-label="Tree text" hidden></div>
+      </div>
+      <div class="status">
+        <span><svg><use href="#folder"/></svg><span id="folders">0 folders</span></span>
+        <span><svg><use href="#file"/></svg><span id="files">0 files</span></span>
+        <span id="partial" hidden>Partial preview</span>
+        <button id="filters-btn" aria-expanded="false" aria-controls="filters"><svg><use href="#sliders"/></svg>Filters<span id="filter-count" hidden></span></button>
+        <div id="filters" hidden>
+          <div class="filters-heading"><h2>Tree filters</h2><button id="reset-filters">Reset</button></div>
+          <label>Maximum depth<select id="depth" aria-label="Maximum depth"><option value="0">All levels</option></select></label>
+          <label><input type="checkbox" id="folders_only">Folders only</label>
+          <label><input type="checkbox" id="hide_hidden">Hide dotfiles and dot folders</label>
+          <label><input type="checkbox" id="skip_dependencies">Skip dependency folders</label>
+          <p>Skips node_modules, vendor, .venv and __pycache__ at every level.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span class="output-label">Output folder</span>
+    <div class="destination">
+      <button id="output-btn" title="Choose output folder"><svg><use href="#open"/></svg><span id="destination">Choose when generating</span></button>
+      <button id="clear-output" class="icon" title="Clear output folder" aria-label="Clear output folder" hidden><svg><use href="#x"/></svg></button>
     </div>
-    <script src="./renderer.js"></script>
+    <div class="formats" role="group" aria-label="Export format">
+      <button data-format="txt" aria-pressed="true" title="Plain text (.txt)">TXT</button>
+      <button data-format="md" aria-pressed="false" title="Markdown (.md)">Markdown</button>
+    </div>
+    <button id="generate-btn" title="Generate tree (Ctrl+Enter)"><svg><use href="#download"/></svg><span>Generate tree</span></button>
+  </footer>
+  <div id="toast" role="status" hidden>
+    <svg><use href="#check"/></svg><span></span>
+    <button id="reveal-btn" hidden>Show in folder</button>
+    <button class="icon" aria-label="Dismiss"><svg><use href="#x"/></svg></button>
+  </div>
 </body>
 </html>
